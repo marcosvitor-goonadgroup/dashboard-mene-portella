@@ -7,6 +7,7 @@ import logoCittamobi from '../images/logo_cittamobi.png';
 import logoBibliaOn from '../images/logo_biblia_on.svg';
 import logoDeezer from '../images/deezer_logo.png';
 import logoMtur from '../images/logo_mtur.png';
+import logoCfq from '../images/logo_cfq.png';
 
 const clientLogos: Record<string, string> = {
   'Moovit': logoMoovit,
@@ -20,7 +21,10 @@ const clientLogos: Record<string, string> = {
   'DEEZER': logoDeezer,
   'Ministério do Turismo': logoMtur,
   'MINISTÉRIO DO TURISMO': logoMtur,
-  'Ministerio do Turismo': logoMtur
+  'Ministerio do Turismo': logoMtur,
+  'Conselho Federal de Química': logoCfq,
+  'CONSELHO FEDERAL DE QUÍMICA': logoCfq,
+  'Conselho Federal de Quimica': logoCfq
 };
 
 interface CampaignListProps {

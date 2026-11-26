@@ -6,6 +6,10 @@ const CAMPAIGN_API_URLS = [
   'https://nmbcoamazonia-api.vercel.app/google/sheets/1g7AI3-DOykciUSSkn-iBeVvgAdfq5I1S3ED87njJHXM/data?range=Consolidado'
 ];
 
+// Conselho Federal de Química (CFQ)
+const CFQ_API_URL =
+  'https://nmbcoamazonia-api.vercel.app/google/sheets/1wLFZ8p4PXlJ4WDu0dg4hIo-AlayTmCUPubN-loqZ_L4/data?range=Consolidado';
+
 const parseNumber = (value: string): number => {
   if (!value || value === '') return 0;
   const cleaned = value.replace(/\./g, '').replace(',', '.');
@@ -41,74 +45,126 @@ const normalizeVeiculo = (veiculo: string): string => {
   return normalized;
 };
 
-// Colunas da planilha Consolidado (índice → campo):
+// Deriva o formato (Video / Estático) a partir do prefixo do nome do criativo
+// Ex.: "video_video_1080x1920_..." → Video | "imagem_imagem_1080x1080_..." → Estático
+const inferFormatoFromAdName = (adName: string): string => {
+  const prefix = adName.trim().toLowerCase().split('_')[0];
+  if (prefix === 'video') return 'Video';
+  if (prefix === 'audio' || prefix === 'spot') return 'Audio';
+  return 'Estático';
+};
+
+// Planilha Consolidado — Ministério do Turismo (Deezer / Dailymotion):
 // [0] Nome Conta, [1] ID Conta, [2] Data, [3] Device, [4] Campaign Name, [5] Campaign ID,
 // [6] Ad Group Name, [7] Ad group ID, [8] Ad Name, [9] Ad ID, [10] Ad Final URL,
 // [11] Cost (Spend), [12] Impressions, [13] Clicks, [14] Video View, [15] Views 25%,
 // [16] Views 50%, [17] Views 75%, [18] Views 100%, [19] VA (engajamento),
 // [20] Agência, [21] Veículo, [22] Número PI, [23] Tipo de Compra, [24] Investimento,
 // [25] Formato, [26] Campanha, [27] Cliente
+const mapMturRow = (row: string[]): ProcessedCampaignData | null => {
+  if (row.length < 14) return null;
+  const numeroPi = row[22] || '';
+  if (numeroPi === '#VALUE!') return null;
+
+  return {
+    date: parseSearchDate(row[2]),
+    campaignName: row[4] || '',
+    adSetName: row[6] || '',
+    adName: row[8] || '',
+    cost: parseCurrency(row[24]),
+    impressions: parseNumber(row[12]),
+    reach: 0,
+    clicks: parseNumber(row[13]),
+    videoViews: parseNumber(row[14]),
+    videoViews25: parseNumber(row[15]),
+    videoViews50: parseNumber(row[16]),
+    videoViews75: parseNumber(row[17]),
+    videoCompletions: parseNumber(row[18]),
+    totalEngagements: parseNumber(row[19]),
+    veiculo: normalizeVeiculo(row[21] || ''),
+    tipoDeCompra: row[23] || '',
+    videoEstaticoAudio: row[25] || '',
+    image: '',
+    campanha: row[26] || '',
+    numeroPi,
+    localizacao: '',
+    cliente: row[27] || '',
+    agencia: row[20] || ''
+  };
+};
+
+// Planilha Consolidado — Conselho Federal de Química (Meta):
+// [0] Date, [1] Campanha Nome, [2] Conjunto de Anuncio, [3] Criativo nome, [4] Total spent,
+// [5] Impressions, [6] Clicks, [7] Video views, [8] Video views at 25%, [9] at 50%,
+// [10] at 75%, [11] Video completions, [12] Total engagements, [13] Leads, [14] Image,
+// [15] Veículo, [16] Número de PI, [17] Cliente, [18] Tipo de Compra, [19] Investimento,
+// [20] Nome Campanha, [21] Agência
+const mapCfqRow = (row: string[]): ProcessedCampaignData | null => {
+  if (row.length < 13) return null;
+  const numeroPi = row[16] || '';
+  if (numeroPi === '#VALUE!') return null;
+  const adName = row[3] || '';
+
+  return {
+    date: parseSearchDate(row[0]),
+    campaignName: row[1] || '',
+    adSetName: row[2] || '',
+    adName,
+    cost: parseCurrency(row[19] || row[4]),
+    impressions: parseNumber(row[5]),
+    reach: 0,
+    clicks: parseNumber(row[6]),
+    videoViews: parseNumber(row[7]),
+    videoViews25: parseNumber(row[8]),
+    videoViews50: parseNumber(row[9]),
+    videoViews75: parseNumber(row[10]),
+    videoCompletions: parseNumber(row[11]),
+    totalEngagements: parseNumber(row[12]),
+    veiculo: normalizeVeiculo(row[15] || ''),
+    tipoDeCompra: row[18] || '',
+    videoEstaticoAudio: inferFormatoFromAdName(adName),
+    image: row[14] || '',
+    campanha: row[20] || '',
+    numeroPi,
+    localizacao: '',
+    cliente: row[17] || '',
+    agencia: row[21] || ''
+  };
+};
+
+// Fontes de dados de campanha: cada planilha tem seu próprio layout de colunas
+const CAMPAIGN_SOURCES: { url: string; mapRow: (row: string[]) => ProcessedCampaignData | null }[] = [
+  { url: CAMPAIGN_API_URLS[0], mapRow: mapMturRow },
+  { url: CFQ_API_URL, mapRow: mapCfqRow }
+];
+
 export const fetchCampaignData = async (): Promise<ProcessedCampaignData[]> => {
-  try {
-    const responses = await Promise.all(
-      CAMPAIGN_API_URLS.map(url => axios.get<ApiResponse>(url))
-    );
+  // allSettled: uma planilha fora do ar não derruba os dados dos demais clientes
+  const results = await Promise.allSettled(
+    CAMPAIGN_SOURCES.map(source => axios.get<ApiResponse>(source.url))
+  );
 
-    const allData: ProcessedCampaignData[] = [];
+  const allData: ProcessedCampaignData[] = [];
 
-    responses.forEach(response => {
-      if (response.data.success && response.data.data.values.length > 1) {
-        const rows = response.data.data.values.slice(1);
+  results.forEach((result, i) => {
+    if (result.status === 'rejected') {
+      console.error(`Erro ao buscar dados da fonte ${CAMPAIGN_SOURCES[i].url}:`, result.reason);
+      return;
+    }
+    const response = result.value;
+    if (!response.data.success || response.data.data.values.length <= 1) return;
 
-        rows.forEach(row => {
-          if (row.length >= 14) {
-            const numeroPi = row[22] || '';
-            const veiculoRaw = row[21] || '';
-            const veiculo = normalizeVeiculo(veiculoRaw);
-            const localizacao = '';
-            const cliente = row[27] || '';
-            const agencia = row[20] || '';
-
-            if (numeroPi === '#VALUE!') {
-              return;
-            }
-
-            const dataRow: ProcessedCampaignData = {
-              date: parseSearchDate(row[2]),
-              campaignName: row[4] || '',
-              adSetName: row[6] || '',
-              adName: row[8] || '',
-              cost: parseCurrency(row[24]),
-              impressions: parseNumber(row[12]),
-              reach: 0,
-              clicks: parseNumber(row[13]),
-              videoViews: parseNumber(row[14]),
-              videoViews25: parseNumber(row[15]),
-              videoViews50: parseNumber(row[16]),
-              videoViews75: parseNumber(row[17]),
-              videoCompletions: parseNumber(row[18]),
-              totalEngagements: parseNumber(row[19]),
-              veiculo: veiculo,
-              tipoDeCompra: row[23] || '',
-              videoEstaticoAudio: row[25] || '',
-              image: '',
-              campanha: row[26] || '',
-              numeroPi: numeroPi,
-              localizacao: localizacao,
-              cliente: cliente,
-              agencia: agencia
-            };
-            allData.push(dataRow);
-          }
-        });
-      }
+    response.data.data.values.slice(1).forEach(row => {
+      const dataRow = CAMPAIGN_SOURCES[i].mapRow(row);
+      if (dataRow) allData.push(dataRow);
     });
+  });
 
-    return allData;
-  } catch (error) {
-    console.error('Erro ao buscar dados das campanhas:', error);
-    throw error;
+  if (results.every(r => r.status === 'rejected')) {
+    throw new Error('Erro ao buscar dados das campanhas: todas as fontes falharam');
   }
+
+  return allData;
 };
 
 const PI_INFO_BASE_URL = 'https://nmbcoamazonia-api.vercel.app/google/sheets/1T35Pzw9ZA5NOTLHsTqMGZL5IEedpSGdZHJ2ElrqLs1M/data';
